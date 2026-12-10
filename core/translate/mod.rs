@@ -469,6 +469,7 @@ fn new_resolver<'a>(
     }
     resolver.automatic_index = connection.automatic_index();
     resolver.defer_foreign_keys = connection.defer_foreign_keys();
+    resolver.checks_view_names = connection.is_checking_views();
     #[cfg(feature = "simulator")]
     resolver.set_subquery_unnesting_mode(connection.subquery_unnesting_mode());
     resolver
@@ -656,7 +657,13 @@ fn analyze_statement(
             | ast::Stmt::Update(_)
             | ast::Stmt::Delete { .. }
     ) {
-        return bind_statement(stmt, resolver, binder, connection, root).map(Statement::Query);
+        let statement = bind_statement(stmt, resolver, binder, connection, root)?;
+        // A call that the binder refused while ALTER TABLE checks the names
+        // of a view fails the statement only now, when all of it is bound.
+        if let Some(error) = binder.take_refused_call_error() {
+            return Err(error);
+        }
+        return Ok(Statement::Query(statement));
     }
     let stored_names = bind_names_in_stored_expressions(&mut stmt, resolver)?;
     if resolver.facts().schema.binds_names_at_create {

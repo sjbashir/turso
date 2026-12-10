@@ -2334,18 +2334,21 @@ fn bind_call(
         )));
     }
     if let Some(error) = error {
-        let (arguments, _) = function_call_parts(expr);
+        let (parts, over) = function_call_parts(expr);
         if resolver.facts().names.binding_stops_at_first_error {
             // PostgreSQL transforms the arguments before it looks up the
             // function (transformFuncCall, then ParseFuncOrColumn), so an
             // error in an argument comes first.
-            bind_list(binding, arguments.arguments, scope, resolver)?;
+            bind_list(binding, parts.arguments, scope, resolver)?;
             return Err(error);
+        }
+        if resolver.checks_view_names {
+            return bind_refused_call_parts(binding, error, parts, over, scope, resolver);
         }
         // SQLite reports this error first, and an error in an argument
         // replaces it (resolve.c walks the arguments after the check).
         report_error(binding, error, resolver)?;
-        return bind_list(binding, arguments.arguments, scope, resolver);
+        return bind_list(binding, parts.arguments, scope, resolver);
     }
     if window {
         return bind_window_call(binding, expr, scope, resolver);
@@ -2360,6 +2363,56 @@ fn bind_call(
         .chain(parts.filter)
         .chain(parts.order_by);
     bind_list(binding, all, scope, resolver)
+}
+
+/// Binds each part of a call that [bind_call] refused with `error`, while
+/// ALTER TABLE checks the names of a view (`checks_view_names` of the
+/// [Resolver]). SQLite's rename test (IN_RENAME_OBJECT in resolveExprStep)
+/// does not check the call, and it resolves the names of its arguments,
+/// ORDER BY, FILTER and window. So a name in any of them that does not
+/// resolve stops the change, as in `nofn(a) FILTER (WHERE c > 0)` after a
+/// drop of the column `c`. The binder of the statement holds `error`, so
+/// that the walk goes on to the names after the call. The statement fails
+/// with the error when all of it is bound, before the planner gets the call.
+fn bind_refused_call_parts(
+    binding: &mut NameBinding<'_, '_, '_>,
+    error: LimboError,
+    parts: CallParts<'_>,
+    over: Option<&mut ast::Over>,
+    scope: &BindScope<'_>,
+    resolver: &Resolver<'_>,
+) -> Result<()> {
+    let CallParts {
+        arguments,
+        order_by,
+        filter,
+    } = parts;
+    bind_list(
+        binding,
+        arguments.into_iter().chain(order_by).chain(filter),
+        scope,
+        resolver,
+    )?;
+    let named_window = match over.as_deref() {
+        Some(ast::Over::Name(name)) => Some(name),
+        Some(ast::Over::Window(window)) => window.base.as_ref(),
+        None => None,
+    };
+    if let (Some(name), Some(query)) = (named_window, scope.query) {
+        bind_named_window(binding, &query.windows, name, scope, resolver)?;
+    }
+    if let Some(ast::Over::Window(window)) = over {
+        let partition_by = window.partition_by.iter_mut().map(|e| &mut **e);
+        let order_by = window.order_by.iter_mut().map(|c| &mut *c.expr);
+        bind_list(binding, partition_by.chain(order_by), scope, resolver)?;
+    }
+    match binding.subquery_context.as_mut() {
+        Some((binder, _)) => binder.hold_refused_call_error(error),
+        // Without the binder of the statement, the error stops the walk.
+        None if binding.error.is_none() => report_error(binding, error, resolver)?,
+        None => {}
+    }
+    Ok(())
 }
 
 /// Binds the window function call `expr`, as SQLite's resolveExprStep with
@@ -3359,9 +3412,17 @@ fn function_call_error(
     if within_group {
         return None;
     }
-    match resolver.resolve_function(name.as_str(), args.len()) {
+    let function = match resolver.resolve_function(name.as_str(), args.len()) {
+        // As SQLite's rename test (IN_RENAME_OBJECT in resolveExprStep), the
+        // check of a view's names does not refuse a wrong number of
+        // arguments. The call is then a call of a function that is not
+        // known, which the translation refuses.
+        Err(_) if resolver.checks_view_names => Ok(None),
+        function => function,
+    };
+    match function {
         Err(error) => Some(error),
-        Ok(None) if stored_schema => refused_clause(
+        Ok(None) if stored_schema || resolver.checks_view_names => refused_clause(
             false,
             filter_over.filter_clause.is_some(),
             filter_over.over_clause.is_some(),

@@ -94,6 +94,7 @@ A column rename fails if:
 - A trigger's WHEN clause references the column.
 - An FTS index lists the column in its `weights` option and the new name cannot be written there, for example because it contains a comma or an equals sign.
 - The column is in an FTS index and the new name is one that an FTS index cannot include (see [FTS limitations](/docs/sql-reference/functions/fts#current-limitations)).
+- After the rename, a name in a view of the database does not resolve: for example, the new name makes a column of the view ambiguous, or the view reads a table or a column that does not exist. As in SQLite, a view that cannot be read for another reason, such as a function that the connection does not have, does not stop the rename, but the rename still checks the names of such a view, also the names in the FILTER, ORDER BY and window of the call, the names after the call, and the names in a WINDOW definition that no call uses. Unlike SQLite, a view whose compound SELECT has SELECTs with different numbers of columns does not stop the rename either.
 
 ### Example
 
@@ -219,6 +220,8 @@ A column cannot be dropped if any of the following conditions are true:
 | The column appears in a trigger or view | Cannot drop column referenced by trigger or view |
 
 When more than one view reads the column, the error names the first of them in the order of their rows in `sqlite_schema`.
+
+As in SQLite, a view of the database whose names do not resolve also stops the drop, for example a view that reads a table that does not exist. A view that cannot be read for another reason, such as a function that the connection does not have, does not stop the drop, but the drop still checks the names of such a view, also the names in the FILTER, ORDER BY and window of the call. Unlike SQLite, a view whose compound SELECT has SELECTs with different numbers of columns does not stop the drop either. The drop resolves each name of a view after the change, as SQLite does: a name that then names no column stops the drop, also when another error of the view comes first, or when the name is only in a WINDOW definition that no call uses. A name that then names an alias of the result or a column of an enclosing query does not stop it. A view that reads the table only through `*` does not stop the drop, and loses the column.
 
 A `CHECK` or `REFERENCES` constraint in the definition of the dropped column is dropped with the column.
 

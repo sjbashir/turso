@@ -171,6 +171,13 @@ pub struct Resolver<'a> {
     pub(super) automatic_index: bool,
     /// Whether `PRAGMA defer_foreign_keys` is on for the connection.
     pub(super) defer_foreign_keys: bool,
+    /// The statement reads a view so that ALTER TABLE can check the names of
+    /// the view ([crate::Connection::check_views]). As in SQLite's rename
+    /// test, the binder then does not refuse a call of a function that the
+    /// connection does not have, or a call with a wrong number of arguments,
+    /// so it resolves the names after the call. The translation of the call
+    /// refuses it.
+    pub(super) checks_view_names: bool,
     #[cfg(feature = "simulator")]
     subquery_unnesting_mode: crate::SubqueryUnnestingMode,
     /// The state that the resolver shares with its forks.
@@ -437,6 +444,7 @@ impl<'a> Resolver<'a> {
             dqs_dml,
             automatic_index: true,
             defer_foreign_keys: false,
+            checks_view_names: false,
             #[cfg(feature = "simulator")]
             subquery_unnesting_mode: crate::SubqueryUnnestingMode::Auto,
             fork_shared: Rc::default(),
@@ -529,6 +537,7 @@ impl<'a> Resolver<'a> {
             dqs_dml: self.dqs_dml,
             automatic_index: self.automatic_index,
             defer_foreign_keys: self.defer_foreign_keys,
+            checks_view_names: self.checks_view_names,
             #[cfg(feature = "simulator")]
             subquery_unnesting_mode: self.subquery_unnesting_mode,
             fork_shared: Rc::clone(&self.fork_shared),
@@ -552,6 +561,7 @@ impl<'a> Resolver<'a> {
             dqs_dml: self.dqs_dml,
             automatic_index: self.automatic_index,
             defer_foreign_keys: self.defer_foreign_keys,
+            checks_view_names: self.checks_view_names,
             #[cfg(feature = "simulator")]
             subquery_unnesting_mode: self.subquery_unnesting_mode,
             fork_shared: Rc::clone(&self.fork_shared),

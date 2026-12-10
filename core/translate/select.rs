@@ -279,15 +279,20 @@ pub(crate) fn prepare_select_plan(
     query_destination: QueryDestination,
     connection: &Arc<crate::Connection>,
 ) -> Result<Plan> {
+    let mut binder = program.binding();
     let mut plan = bind_select(
         select,
         resolver,
-        &mut program.binding(),
+        &mut binder,
         &[],
         &BindScope::default(),
         query_destination,
         connection,
     )?;
+    // As in analyze_statement.
+    if let Some(error) = binder.take_refused_call_error() {
+        return Err(error);
+    }
     plan_bound_query(program, &mut plan, resolver)?;
     Ok(plan)
 }
@@ -1092,6 +1097,18 @@ fn bind_select_clauses(
             }
         }
 
+        if resolver.checks_view_names {
+            bind_unused_windows(
+                &query,
+                &mut plan,
+                allows_aggregates,
+                scope,
+                resolver,
+                binder,
+                connection,
+            )?;
+        }
+
         (plan.limit, plan.offset) = limit.map_or(Ok((None, None)), |l| {
             parse_limit(
                 l,
@@ -1165,6 +1182,66 @@ fn bind_select_clauses(
         exists_query,
     }));
     Ok(Box::new(plan))
+}
+
+/// Binds the names of the windows of `query` that no call uses, while ALTER
+/// TABLE checks the names of a view. [bind_window_clause] then keeps them.
+/// SQLite's resolveSelectStep resolves the WINDOW clause with the name context
+/// of WHERE when it renames objects. `allows_aggregates` is true for an
+/// aggregate query, as in WHERE.
+///
+/// The expressions are only checked, and then dropped. So the subqueries and
+/// aggregates that they add go to a query that is dropped too, and an alias
+/// does not copy the subqueries of its column, which are in the list of
+/// `query`. The function is not inlined, so that [bind_select_clauses], which
+/// is on the stack for each level of nested subquery, does not get its values.
+#[inline(never)]
+fn bind_unused_windows(
+    query: &QueryBindContext,
+    plan: &mut SelectPlan,
+    allows_aggregates: bool,
+    scope: &BindScope,
+    resolver: &Resolver,
+    binder: &mut BindContext<'_>,
+    connection: &Arc<crate::Connection>,
+) -> Result<()> {
+    // A call that uses a window binds its names.
+    let unused_windows: Vec<NamedWindowBound> = query
+        .windows
+        .borrow_mut()
+        .1
+        .iter_mut()
+        .filter(|window| !window.names_bound)
+        .filter_map(|window| window.bound.take())
+        .collect();
+    let unused_windows_query = QueryBindContext::default();
+    let names = clause_visibility(resolver, ClauseKind::Where, false, &plan.result_columns);
+    let window_scope = BindScope {
+        query: Some(&unused_windows_query),
+        clause: SubqueryOrigin::SelectWhere,
+        allows_aggregates,
+        aliases: names.aliases,
+        alias_is_result_column: true,
+        hides_enclosing_queries: names.hides_enclosing_queries,
+        ..*scope
+    };
+    let window_exprs = unused_windows.into_iter().flat_map(|window| {
+        window
+            .partition_by
+            .into_iter()
+            .chain(window.order_by.into_iter().map(|(expr, _, _)| expr))
+    });
+    for mut expr in window_exprs {
+        bind_names_and_subqueries(
+            &mut expr,
+            Some(&mut plan.table_references),
+            &window_scope,
+            resolver,
+            binder,
+            connection,
+        )?;
+    }
+    Ok(())
 }
 
 /// The clauses of a SELECT core after [bind_expanded_select] has bound their
@@ -1667,7 +1744,8 @@ fn bind_result_columns(
     Ok(())
 }
 /// The named windows of `window_clause` that a result column or an ORDER BY
-/// term of the query uses, with their bases resolved.
+/// term of the query uses, with their bases resolved. While ALTER TABLE checks
+/// the names of a view, all of them, for [bind_unused_windows].
 ///
 /// [bind_expanded_select] is on the stack one time for each level of nested
 /// subquery. This function is not inlined, so that its values are not in that
@@ -1776,10 +1854,14 @@ fn bind_window_clause(
     // SQLite's parser puts each window at the front of the list, and
     // windowFind (window.c:631) takes the first match, so a call uses the
     // last window with its name. An earlier one is never resolved.
-    // A scan from the end keeps that window, and removes its name.
-    named_windows.reverse();
-    named_windows.retain(|named_window| used_names.remove(&named_window.name));
-    named_windows.reverse();
+    // A scan from the end keeps that window, and removes its name. While
+    // ALTER TABLE checks the names of a view, every window stays, because
+    // SQLite resolves them all when it renames objects.
+    if !resolver.checks_view_names {
+        named_windows.reverse();
+        named_windows.retain(|named_window| used_names.remove(&named_window.name));
+        named_windows.reverse();
+    }
     Ok(named_windows)
 }
 
