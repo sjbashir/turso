@@ -2576,6 +2576,7 @@ fn parse_view_table(
             )
         })
     })?;
+    check_view_column_list(view, &view_plan, connection)?;
     add_view_table(
         table_references,
         resolver,
@@ -2585,6 +2586,31 @@ fn parse_view_table(
         table_name,
         maybe_alias,
     )
+}
+
+/// As in SQLite, a view whose column list has another number of columns than
+/// its body cannot be read, as after a table that the body reads gets more or
+/// fewer columns. As in SQLite, the check of the views after ALTER TABLE does
+/// not test it, see [crate::Connection::check_views].
+#[inline(never)]
+fn check_view_column_list(
+    view: &View,
+    view_plan: &Plan,
+    connection: &crate::Connection,
+) -> Result<()> {
+    if view.explicit_columns.is_empty() || connection.is_checking_views() {
+        return Ok(());
+    }
+    let body_columns = view_plan.select_result_columns().len();
+    if view.explicit_columns.len() != body_columns {
+        crate::bail_parse_error!(
+            "expected {} columns for '{}' but got {}",
+            view.explicit_columns.len(),
+            view.name,
+            body_columns
+        );
+    }
+    Ok(())
 }
 
 /// Adds the plan of a view to `table_references` as a subquery. This function

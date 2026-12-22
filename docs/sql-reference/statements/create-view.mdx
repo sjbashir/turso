@@ -35,6 +35,7 @@ A view is a virtual table defined by a SELECT statement. It does not store data 
 - The SELECT statement is stored in the `sqlite_schema` table and parsed each time the view is referenced.
 - If a table referenced by the view is dropped or altered in an incompatible way, queries against the view produce an error.
 - As in SQLite, CREATE VIEW does not check the joins of the view. A view whose NATURAL join finds two columns of one name, or whose `USING` column a table does not have, is created, and a database that has such a view opens. Only a query against the view produces the error.
+- A view with a column list, such as `CREATE VIEW v(x) AS SELECT * FROM t`, has the columns of the list. When a table that the body reads gets more or fewer columns, the list and the body differ. As in SQLite, a query against the view then fails with an error such as `expected 1 columns for 'v' but got 2`. ALTER TABLE does not check the column lists.
 
 ## Examples
 
