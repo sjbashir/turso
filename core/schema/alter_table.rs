@@ -2,7 +2,9 @@ use crate::alloc::TursoIteratorExt;
 use crate::ast;
 use crate::namespace::NamespaceId;
 use crate::schema::ident::{same, IdentRules};
-use crate::schema::view::{extract_view_columns, ViewColumnSchema};
+use crate::schema::view::{
+    extract_view_columns, takes_renamed_column_name, ViewColumnSchema, ViewTable,
+};
 use crate::translate::expr::{walk_expr_mut, WalkControl};
 use crate::util::normalize_ident;
 use crate::{
@@ -405,8 +407,13 @@ mod rename_column_view {
                         .namespace
                         .as_ref()
                         .map(|db| normalize_ident(self.schema.ident_rules(), db.as_str()));
-                    let mut qualifiers = vec![table_name_norm.clone()];
-                    qualifiers.extend(alias_qualifiers(self.schema.ident_rules(), alias));
+                    // An alias hides the name of the table, as in SQLite: with
+                    // `t AS k`, only `k.a` names the column, and `t.a` names a
+                    // column of another FROM item `t`.
+                    let mut qualifiers = alias_qualifiers(self.schema.ident_rules(), alias);
+                    if qualifiers.is_empty() {
+                        qualifiers.push(table_name_norm.clone());
+                    }
                     if table_db_norm.is_none() {
                         if let Some(cte) = ctes.get(&table_name_norm) {
                             return Ok(ViewSourceInfo {
@@ -579,19 +586,22 @@ mod rename_column_view {
         ) -> Result<ViewColumnSchema> {
             let mut view_columns = extract_view_columns(self.namespace, select, self.schema)?;
             if apply_rename {
-                for view_column in &mut view_columns.columns {
-                    if view_column.table_index == usize::MAX {
-                        continue;
-                    }
-                    let table = &view_columns.tables[view_column.table_index];
-                    if self.is_target(&table.name, table.db_name.as_deref())
-                        && crate::schema::ident::same(
-                            self.schema.ident_rules(),
-                            &view_column.column.name,
-                            self.old_column,
-                        )
-                    {
-                        view_column.column.name = self.new_column.to_string();
+                let is_target =
+                    |table: &ViewTable| self.is_target(&table.name, table.db_name.as_deref());
+                for index in 0..view_columns.columns.len() {
+                    // A column that an alias or a column list names keeps
+                    // its name, as `a` of `SELECT b AS a FROM t`. A column
+                    // of a view that reads the renamed column takes the new
+                    // name, as `a` of `SELECT * FROM v` when v has `t.a`.
+                    if takes_renamed_column_name(
+                        self.schema,
+                        self.namespace,
+                        &view_columns.tables,
+                        &view_columns.columns[index],
+                        self.old_column,
+                        &is_target,
+                    ) {
+                        view_columns.columns[index].column.name = self.new_column.to_string();
                     }
                 }
             }
