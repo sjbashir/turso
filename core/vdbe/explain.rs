@@ -2895,10 +2895,14 @@ fn insn_to_row(
             columns.len() as i64,
             Value::build_text(""),
             0,
-            format!(
-                "read the rows of cursor {cursor_id} with the key r[{key_start_reg}..{}]",
-                key_start_reg + columns.len() - 1
-            ),
+            if columns.is_empty() {
+                format!("read each row of cursor {cursor_id}")
+            } else {
+                format!(
+                    "read the rows of cursor {cursor_id} with the key r[{key_start_reg}..{}]",
+                    key_start_reg + columns.len() - 1
+                )
+            },
         ),
     }
 }

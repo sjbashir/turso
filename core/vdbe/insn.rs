@@ -2483,14 +2483,17 @@ pub enum Insn {
         dest: usize,
     },
 
-    /// Record that the transaction reads the rows of the table of `cursor_id` whose
-    /// foreign key columns `columns` are equal to the key in the registers from
-    /// `key_start_reg`: the child rows of a parent key, for a check or an action of a write
-    /// to the parent row. COMMIT then fails with a read-write conflict when another
-    /// transaction added such a row (see `KeyScan` in `mvcc::database::read_set`). The
-    /// translator emits the instruction only for a database in the MVCC journal mode,
-    /// when the child table has no index on the columns. It does nothing for a cursor
-    /// whose transaction does not record the reads of foreign key checks.
+    /// Record that the transaction reads the rows of the table of `cursor_id`
+    /// whose foreign key columns `columns` are equal to the key in the
+    /// registers from `key_start_reg`: the child rows of a parent key, for a
+    /// check or an action of a write to the parent row. COMMIT then fails with
+    /// a read-write conflict when another transaction added such a row (see
+    /// `KeyScan` in `mvcc::database::read_set`). The translator emits the
+    /// instruction only for a database in the MVCC journal mode, when the child
+    /// table has no index on the columns. It does nothing for a cursor whose
+    /// transaction does not record the reads of foreign key checks. With no
+    /// `columns`, each row has the key: a TRUNCATE of the parent table reads
+    /// all child rows.
     FkKeyScan {
         cursor_id: CursorID,
         key_start_reg: usize,

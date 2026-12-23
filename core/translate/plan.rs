@@ -1498,6 +1498,9 @@ pub(crate) struct DeletePlan {
     /// DELETE emitter emits foreign key instructions for the deleted rows only
     /// when this is true.
     pub(super) checks_fks: bool,
+    /// True for a TRUNCATE for which [Self::checks_fks] would be true if the
+    /// dialect ran foreign key actions on table removal.
+    pub(super) truncates_without_fk_checks: bool,
 }
 
 #[derive(Debug, Clone)]

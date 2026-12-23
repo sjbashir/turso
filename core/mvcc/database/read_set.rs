@@ -293,11 +293,13 @@ pub(in crate::mvcc) struct TxReadSet {
     key_scans: HashMap<MVTableId, Vec<KeyScan>>,
 }
 
-/// A read of the rows of a table whose foreign key columns are equal to a key: the child
-/// rows of a parent key. A check or an action of a write to a parent row reads them so
-/// when the child table has no index on the columns, with a scan of the table. COMMIT
-/// fails when another transaction added a row that can have one of the keys and that is
-/// still there, and not for each change of the table.
+/// A read of the rows of a table whose foreign key columns are equal to a key:
+/// the child rows of a parent key. A check or an action of a write to a parent
+/// row reads them so when the child table has no index on the columns, with a
+/// scan of the table. COMMIT fails when another transaction added a row that
+/// can have one of the keys and that is still there, and not for each change of
+/// the table. A scan with no columns has an empty key, which each row matches:
+/// a TRUNCATE of the parent table reads all child rows.
 #[derive(Debug)]
 pub(super) struct KeyScan {
     columns: Box<[KeyScanColumn]>,

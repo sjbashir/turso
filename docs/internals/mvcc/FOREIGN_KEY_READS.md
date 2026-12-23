@@ -53,6 +53,11 @@ an action program. A scan that records a key scan has the mark `FkRead::KeyScan`
 cursor records nothing, also when the scan is a check inside an action program.
 `PRAGMA foreign_key_check` and the reads of a query are not marked.
 
+The TRUNCATE of the PostgreSQL frontend runs no foreign key check: it also truncates the
+tables that reference the table, so no child row stays. It records a key scan with no
+columns for each of these tables, and each row matches that scan. COMMIT then fails when
+another transaction added a child row.
+
 The existence check makes two cases pass that a check of versions would fail:
 
 - An update of other columns of a parent row makes a new version of the row. The key
@@ -108,6 +113,8 @@ COMMIT can fail when no child row would lose its parent row. Each of these is sa
 - A statement failed, or `ROLLBACK TO` undid it. Its reads stay in the read set.
 - Two writers in the window of a probed key are Preparing, or the state of a writer is
   not known.
+- Another transaction added a child row next to a TRUNCATE of the parent and the child
+  table, and the parent row of the child row is also new or the child key is NULL.
 
 ## Tests
 
