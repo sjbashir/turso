@@ -187,6 +187,8 @@ When COMMIT is issued, Turso checks whether any other transaction has modified t
 - If a write-write conflict is detected, the COMMIT fails and the transaction must be rolled back and retried.
 - With `PRAGMA foreign_keys = ON`, COMMIT also checks the reads of foreign key checks. See [Foreign Keys](#foreign-keys).
 
+A transaction that uses [attached databases](/docs/sql-reference/statements/attach-database#transactions) passes these checks in all of its databases, or it is rolled back in all of them.
+
 This provides **snapshot isolation**: each transaction sees a consistent view of the database as of its first statement, without blocking other writers.
 
 Snapshot isolation does not stop write skew: two transactions that each read a row that the other one changes, and write different rows, can both commit. Foreign key checks are the exception when `PRAGMA foreign_keys = ON`: COMMIT checks their reads again, so a child row does not lose its parent row. See [Foreign Keys](#foreign-keys).

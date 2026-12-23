@@ -29,6 +29,10 @@ committed after its snapshot, and no concurrent transaction commits while it hol
 lock (`acquire_exclusive_tx`). A connection with foreign keys off runs no check, so it
 records nothing.
 
+A COMMIT that uses more than one database runs this check in each of them before it writes
+the log of the first one (`MvccCommit` in `core/vdbe/mod.rs`). So a read-write conflict in
+an attached database also rolls back the writes to the main database.
+
 ## What a transaction records
 
 `TxReadSet` in `core/mvcc/database/read_set.rs` has three kinds of reads.

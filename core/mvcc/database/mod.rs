@@ -1902,11 +1902,28 @@ enum CommitState<Clock: LogicalClock, A: ConcurrentAllocator = TursoAllocator> {
     /// haven't been rewritten yet.
     RewriteLiveVersions(RewriteLiveVersionsCtx),
     /// Final post-rewrite cleanup: drain commit dependents, release the
-    /// commit lock, update the global header, finish the tx, and start
-    /// auto-checkpoint if needed.
+    /// commit lock, update the global header and finish the tx.
     FinalizeCommit {
         end_ts: u64,
     },
+    /// The transaction is committed and no longer in `txs`. Start the
+    /// auto-checkpoint if it is due, or else collect old versions.
+    PostCommit,
+}
+
+/// How far a commit is. A COMMIT that has a transaction on more than one
+/// database brings all of them to one step before it takes any of them to the
+/// next one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum CommitProgress {
+    /// The commit can still fail because of another transaction.
+    Validating,
+    /// The transaction passed its checks, the transactions that it depends on
+    /// committed, and its log record is built. The log does not have the record
+    /// yet, so the transaction can still roll back.
+    Prepared,
+    /// The transaction is committed. Only the auto-checkpoint can be left.
+    Committed,
 }
 
 /// Iteration state for the chunked `BuildLogRecord` step.
@@ -2117,6 +2134,30 @@ struct DeleteRowStateMachine {
 }
 
 impl<Clock: LogicalClock, A: ConcurrentAllocator> CommitStateMachine<Clock, A> {
+    pub(crate) fn progress(&self) -> CommitProgress {
+        match &self.state {
+            CommitState::Initial
+            | CommitState::Commit { .. }
+            | CommitState::WaitForDependencies { .. }
+            | CommitState::BuildLogRecord(_)
+            | CommitState::MarkDirtyKeys { .. } => CommitProgress::Validating,
+            CommitState::BeginCommitLogicalLog { .. }
+            | CommitState::AwaitGroupCommit { .. }
+            | CommitState::UpgradeLogicalLogHeader { .. }
+            | CommitState::WriteLogicalLog { .. }
+            | CommitState::FinishLogicalLogWrite { .. }
+            | CommitState::MarkLogRecordWritten { .. }
+            | CommitState::SyncLogicalLog { .. }
+            | CommitState::SyncGroupPrefix { .. }
+            | CommitState::GroupPrefixSynced { .. }
+            | CommitState::EndCommitLogicalLog { .. }
+            | CommitState::CommitEnd { .. }
+            | CommitState::RewriteLiveVersions(_)
+            | CommitState::FinalizeCommit { .. } => CommitProgress::Prepared,
+            CommitState::PostCommit | CommitState::Checkpoint { .. } => CommitProgress::Committed,
+        }
+    }
+
     pub(crate) fn cleanup_mvcc_checkpoint_state(&mut self) {
         if let CommitState::Checkpoint { state_machine } = &mut self.state {
             let _ = state_machine
@@ -2148,12 +2189,16 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> CommitStateMachine<Clock, A> {
         // which every DDL emits, so it covers all schema-changing operations
         // including ones that don't write to sqlite_schema (e.g. a statement
         // that changes only the dialect's own tables).
-        let schema_did_change_from_tx = matches!(
-            connection.get_tx_state(),
-            crate::connection::TransactionState::Write {
-                schema_did_change: true
-            }
-        );
+        // The flag is about the main database. An attached database compares
+        // the schema cookies in EndCommitLogicalLog, so a schema change of the
+        // main database does not fail the transactions of the attached one.
+        let schema_did_change_from_tx = db_id == crate::MAIN_DB_ID
+            && matches!(
+                connection.get_tx_state(),
+                crate::connection::TransactionState::Write {
+                    schema_did_change: true
+                }
+            );
         // SAFETY: only the lifetime changes. The entry really borrows
         // `mvcc_store.txs`, and the compiler no longer checks that. It stays
         // valid because:
@@ -4105,7 +4150,6 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> StateTransition for CommitStat
                 // IOW since this txn committed, let's signal waiting transactions.
                 mvcc_store.notify_committed_dependents(tx_unlocked);
 
-                let appended_to_log = self.wrote_logical_log;
                 mvcc_store.unlock_commit_lock_if_held(tx_unlocked);
 
                 inject_transition_yield!(self, CommitYieldPoint::BeforeGlobalHeaderUpdate);
@@ -4133,7 +4177,12 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> StateTransition for CommitStat
                 inject_transition_yield!(self, CommitYieldPoint::BeforeFinishCommittedTx);
                 mvcc_store.finish_committed_tx(self.tx_id, &self.connection, self.db_id);
                 inject_transition_failure!(self, CommitYieldPoint::AfterRemoveTx);
-                if appended_to_log && mvcc_store.storage.should_checkpoint() {
+                tracing::trace!("logged(tx_id={}, end_ts={})", self.tx_id, *end_ts);
+                self.state = CommitState::PostCommit;
+                Ok(TransitionResult::Continue)
+            }
+            CommitState::PostCommit => {
+                if self.wrote_logical_log && mvcc_store.storage.should_checkpoint() {
                     let auto_checkpoint_mode = if mvcc_store.uses_passive_checkpoint() {
                         crate::storage::wal::CheckpointMode::Passive {
                             upper_bound_inclusive: None,
@@ -4166,7 +4215,7 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> StateTransition for CommitStat
                 if mvcc_store.should_gc() {
                     mvcc_store.gc_incremental(MvStore::<Clock>::MAX_CHAINS_PER_GC);
                 }
-                tracing::trace!("logged(tx_id={}, end_ts={})", self.tx_id, *end_ts);
+
                 self.finalize(mvcc_store)?;
                 Ok(TransitionResult::Done(()))
             }
@@ -12229,6 +12278,7 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> Debug for CommitState<Clock, A
                 .debug_struct("FinalizeCommit")
                 .field("end_ts", end_ts)
                 .finish(),
+            Self::PostCommit => write!(f, "PostCommit"),
         }
     }
 }
