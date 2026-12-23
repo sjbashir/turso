@@ -2676,10 +2676,33 @@ fn term_is_result_column(term: &ast::Expr, column: &ast::Expr) -> Result<bool> {
 /// `rowid` are the same expression when `id` is the INTEGER PRIMARY KEY of
 /// the table. A call `f(*)` is the call `f()`, because SQLite's parser
 /// builds both with no argument list (sqlite3ExprFunction). So `count()` is
-/// `count(*)`.
+/// `count(*)`. The parser also builds `a ISNULL` for `a IS NULL`, and
+/// `a NOTNULL` for `a IS NOT NULL` (binaryToUnaryIfNull). An integer
+/// literal that fits in 32 bits is its value (EP_IntValue in
+/// sqlite3ExprAlloc), so `0x2` is `2`. Any other number is its text without
+/// digit separators (sqlite3DequoteNumber).
 fn as_sqlite_tree(expr: &mut ast::Expr) -> Result<()> {
     walk_expr_mut(expr, &mut |node: &mut Expr| -> Result<WalkControl> {
         match node {
+            Expr::Binary(operand, op, right)
+                if matches!(op, ast::Operator::Is | ast::Operator::IsNot)
+                    && is_null_literal(right) =>
+            {
+                let is_null = *op == ast::Operator::Is;
+                let operand =
+                    std::mem::replace(operand, Box::new(Expr::Literal(ast::Literal::Null)));
+                *node = if is_null {
+                    Expr::IsNull(operand)
+                } else {
+                    Expr::NotNull(operand)
+                };
+            }
+            Expr::Literal(ast::Literal::Numeric(text)) => {
+                *text = match int32_literal(text) {
+                    Some(value) => value.to_string(),
+                    None => text.replace('_', ""),
+                };
+            }
             Expr::Column {
                 database,
                 table,
@@ -2713,6 +2736,16 @@ fn as_sqlite_tree(expr: &mut ast::Expr) -> Result<()> {
     Ok(())
 }
 
+/// Whether `expr` is the literal NULL, in any number of parentheses, for
+/// which SQLite's parser keeps no node.
+fn is_null_literal(expr: &ast::Expr) -> bool {
+    match expr {
+        ast::Expr::Parenthesized(exprs) if exprs.len() == 1 => is_null_literal(&exprs[0]),
+        ast::Expr::Literal(ast::Literal::Null) => true,
+        _ => false,
+    }
+}
+
 /// The column position of an ORDER BY or GROUP BY term, read as SQLite's
 /// sqlite3ExprIsInteger reads it: an integer literal that fits in 32 bits,
 /// under any number of unary plus and minus signs, such as `+2` or `-(-2)`.
@@ -2725,19 +2758,23 @@ fn column_position(term: &ast::Expr) -> Option<i64> {
         ast::Expr::Unary(ast::UnaryOperator::Negative, operand) => {
             column_position(operand).map(|position| -position)
         }
-        ast::Expr::Literal(ast::Literal::Numeric(text)) => {
-            let value = crate::util::parse_numeric_literal(text).ok()?.as_int()?;
-            // A hexadecimal literal of 2^63 or more has a negative value, but
-            // sqlite3GetInt32 takes no hexadecimal literal of 2^31 or more as
-            // a position. Only a literal with a sign has a negative value
-            // otherwise.
-            if value < 0 && !text.starts_with('-') {
-                return None;
-            }
-            i32::try_from(value).ok().map(i64::from)
-        }
+        ast::Expr::Literal(ast::Literal::Numeric(text)) => int32_literal(text).map(i64::from),
         _ => None,
     }
+}
+
+/// The value of the numeric literal `text` when it is an integer that
+/// sqlite3GetInt32 reads: one that fits in 32 bits. It can be hexadecimal or
+/// have digit separators, such as `0x2` or `0_2`.
+fn int32_literal(text: &str) -> Option<i32> {
+    let value = crate::util::parse_numeric_literal(text).ok()?.as_int()?;
+    // A hexadecimal literal of 2^63 or more has a negative value, but
+    // sqlite3GetInt32 takes no hexadecimal literal of 2^31 or more. Only a
+    // literal with a sign has a negative value otherwise.
+    if value < 0 && !text.starts_with('-') {
+        return None;
+    }
+    i32::try_from(value).ok()
 }
 
 /// The index of the result column that the column position `position` of
