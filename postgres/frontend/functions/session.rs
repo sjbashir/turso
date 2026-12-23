@@ -1,6 +1,7 @@
 //! What a port can read of the session that runs it: PostgreSQL's settings
 //! (GUC variables), the clock of the transaction and the catalog.
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -188,9 +189,9 @@ pub(crate) trait CatalogLookup: TypeLookup {
     /// `relation_open`.
     fn relation_attributes(&self, relid: Oid) -> Result<Vec<Attribute>>;
 
-    /// `enumsortorder` of the label. Unlike [Self::enum_type_of_label], it also knows a label
-    /// that is newer than this session's catalog. None when no row has the oid.
-    fn enum_sort_order(&self, label: Oid) -> Option<f32>;
+    /// The order of two labels of one enum. Unlike [Self::enum_type_of_label], it also knows a
+    /// label that is newer than this session's catalog. None when no row has one of the oids.
+    fn compare_enum_labels(&self, a: Oid, b: Oid) -> Option<Ordering>;
 
     /// `EnumTypeUncommitted` and `EnumUncommitted` of `pg_enum.c`: whether the running
     /// transaction created the enum with the oid `oid`, or added the label with this oid.
@@ -464,11 +465,14 @@ impl CatalogLookup for FixedSession {
             .cloned()
     }
 
-    fn enum_sort_order(&self, label: Oid) -> Option<f32> {
-        self.enums
-            .iter()
-            .find_map(|enum_type| enum_type.label_by_oid(label))
-            .map(|label| label.sort_order)
+    fn compare_enum_labels(&self, a: Oid, b: Oid) -> Option<Ordering> {
+        let sort_order = |label: Oid| {
+            self.enums
+                .iter()
+                .find_map(|enum_type| enum_type.label_by_oid(label))
+                .map(|label| label.sort_order)
+        };
+        sort_order(a)?.partial_cmp(&sort_order(b)?)
     }
 
     fn enum_row_is_uncommitted(&self, _oid: Oid) -> bool {
