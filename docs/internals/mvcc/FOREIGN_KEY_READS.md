@@ -29,6 +29,10 @@ committed after its snapshot, and no concurrent transaction commits while it hol
 lock (`acquire_exclusive_tx`). A connection with foreign keys off runs no check, so it
 records nothing.
 
+This holds in each database of the connection. A `BEGIN CONCURRENT` transaction is
+concurrent in each attached database that it uses. In each other transaction, the first
+write to a database takes the exclusive lock of that database.
+
 A COMMIT that uses more than one database runs this check in each of them before it writes
 the log of the first one (`MvccCommit` in `core/vdbe/mod.rs`). So a read-write conflict in
 an attached database also rolls back the writes to the main database.
