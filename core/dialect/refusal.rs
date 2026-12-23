@@ -76,6 +76,18 @@ pub enum Refusal<'a> {
     /// A new object name uses the engine's reserved prefix
     /// ([crate::namespace::is_reserved_object_name]), such as `CREATE TABLE sqlite_x (a)`.
     ReservedObjectName { name: &'a str },
+    /// ALTER TABLE DROP COLUMN of a column that a CHECK constraint of the table or of another
+    /// column reads, such as `CHECK (a < b)`. PostgreSQL drops the constraint with the
+    /// column. Turso fails with 0A000.
+    /// - `table`: the name that a message gives the table.
+    DropOfColumnInCheck { table: &'a str, column: &'a str },
+    /// ALTER TABLE DROP COLUMN of a column that the generated column `generated` reads.
+    /// - `table`: the name that a message gives the table.
+    DropOfColumnInGeneratedColumn {
+        table: &'a str,
+        column: &'a str,
+        generated: &'a str,
+    },
 }
 
 impl Refusal<'_> {
@@ -103,7 +115,9 @@ impl Refusal<'_> {
             | Self::GroupedRecursiveTerm { .. }
             | Self::ScalarSubqueryColumnCount { .. }
             | Self::NoConflictTarget { .. }
-            | Self::ReservedObjectName { .. } => LimboError::ParseError,
+            | Self::ReservedObjectName { .. }
+            | Self::DropOfColumnInCheck { .. }
+            | Self::DropOfColumnInGeneratedColumn { .. } => LimboError::ParseError,
         };
         variant(match self {
             Self::MissingInsertColumn { table, column } => {
@@ -180,6 +194,10 @@ impl Refusal<'_> {
             }
             Self::ReservedObjectName { name } => {
                 format!("Object name reserved for internal use: {name}")
+            }
+            Self::DropOfColumnInCheck { table, column }
+            | Self::DropOfColumnInGeneratedColumn { table, column, .. } => {
+                format!("error in table {table} after drop column: no such column: {column}")
             }
         })
     }

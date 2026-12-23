@@ -597,12 +597,22 @@ pub(super) fn translate_alter_table(
         }
         ast::AlterTableBody::DropColumn(column_name) => {
             let column_name = column_name.as_str();
-            row_security::reject_change_of_policy_column(
-                resolver,
-                namespace,
-                table_name,
-                column_name,
-            )?;
+            let table_in_messages = resolver.with_schema(database_id, |schema| {
+                connection.dialect().relation_name_in_messages(
+                    connection,
+                    schema,
+                    namespace.id,
+                    table_name,
+                )
+            });
+            if let Some(policy) =
+                row_security::policy_that_uses_column(resolver, namespace, table_name, column_name)?
+            {
+                let dropped = format!("column {column_name} of table {table_in_messages}");
+                let dependent =
+                    format!("policy {policy} on table {table_in_messages} depends on {dropped}");
+                return Err(LimboError::dependent_objects(dropped, vec![dependent]));
+            }
 
             // Tables always have at least one column.
             turso_assert_ne!(btree.columns().len(), 0);
@@ -766,9 +776,12 @@ pub(super) fn translate_alter_table(
                     continue;
                 }
                 if !name_means_rowid_after_drop && reads_dropped_column(check.bound_expr()) {
-                    return Err(LimboError::ParseError(format!(
-                        "error in table {table_name} after drop column: no such column: {column_name}"
-                    )));
+                    return Err(connection.dialect().refusal_error(
+                        crate::dialect::Refusal::DropOfColumnInCheck {
+                            table: &table_in_messages,
+                            column: column_name,
+                        },
+                    ));
                 }
             }
             // Remove column-level CHECK constraints for the dropped column
@@ -783,9 +796,13 @@ pub(super) fn translate_alter_table(
                 let affected = btree.columns_affected_by_update([dropped_index])?;
                 for idx in &affected {
                     if idx != dropped_index && btree.columns()[idx].is_generated() {
-                        return Err(LimboError::ParseError(format!(
-                            "error in table {table_name} after drop column: no such column: {column_name}"
-                        )));
+                        return Err(connection.dialect().refusal_error(
+                            crate::dialect::Refusal::DropOfColumnInGeneratedColumn {
+                                table: &table_in_messages,
+                                column: column_name,
+                                generated: &btree.columns()[idx].name,
+                            },
+                        ));
                     }
                 }
             }
@@ -1399,7 +1416,16 @@ pub(super) fn translate_alter_table(
 
             let from = from.as_str();
             let col_name = col_name.as_str();
-            row_security::reject_change_of_policy_column(resolver, namespace, table_name, from)?;
+            if let Some(policy) =
+                row_security::policy_that_uses_column(resolver, namespace, table_name, from)?
+            {
+                // FIXME(pg-policy-expressions): PostgreSQL stores a policy as an expression
+                // tree, in which a column is a number, so it renames the column. Core stores
+                // the text of the policy, in which the column is a name.
+                return Err(LimboError::NotSupported(format!(
+                    "cannot change column \"{from}\" of table \"{table_name}\" because policy \"{policy}\" uses it"
+                )));
+            }
 
             let Some((column_index, _)) = btree.get_column(from) else {
                 return Err(LimboError::UndefinedColumn(format!(

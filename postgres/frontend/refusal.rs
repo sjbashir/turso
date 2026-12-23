@@ -159,5 +159,25 @@ pub(crate) fn refusal_error(refusal: Refusal<'_>) -> LimboError {
             ),
             None,
         ),
+        // FIXME(pg-drop-column-constraints): PostgreSQL drops each table constraint that
+        // uses the column (ATExecDropColumn in tablecmds.c drops with DEPENDENCY_AUTO).
+        // Core keeps the constraint, so it refuses the drop.
+        Refusal::DropOfColumnInCheck { table, column } => sqlstate_error(
+            ERRCODE_FEATURE_NOT_SUPPORTED,
+            format!(
+                "DROP COLUMN of column \"{column}\" of table \"{table}\" is not supported: \
+                 a CHECK constraint of the table uses the column"
+            ),
+            None,
+        ),
+        Refusal::DropOfColumnInGeneratedColumn {
+            table,
+            column,
+            generated,
+        } => {
+            let dropped = format!("column {column} of table {table}");
+            let dependent = format!("column {generated} of table {table} depends on {dropped}");
+            LimboError::dependent_objects(dropped, vec![dependent])
+        }
     }
 }

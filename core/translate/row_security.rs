@@ -823,25 +823,26 @@ pub(super) fn translate_drop_policy(
     )
 }
 
+/// The name of a policy of the table that uses the column, if there is one.
 /// Policies refer to the columns of their table by name, so a column that a
 /// policy uses cannot be renamed, dropped or redefined.
-pub(super) fn reject_change_of_policy_column(
+pub(super) fn policy_that_uses_column(
     resolver: &Resolver,
     namespace: NamespaceRef,
     table_name: &str,
     column_name: &str,
-) -> Result<()> {
+) -> Result<Option<String>> {
     if namespace.database_id != MAIN_DB_ID {
-        return Ok(());
+        return Ok(None);
     }
     let table_name = normalize_ident(resolver.schema().ident_rules(), table_name);
     let column_name = normalize_ident(resolver.schema().ident_rules(), column_name);
     let schema = resolver.schema();
     let Some(table) = schema.get_btree_table(namespace.id, &table_name) else {
-        return Ok(());
+        return Ok(None);
     };
     let Some((column, _)) = table.get_column(&column_name) else {
-        return Ok(());
+        return Ok(None);
     };
     let table = Table::BTree(table);
     let dialect = &resolver.catalog.dialect;
@@ -861,14 +862,11 @@ pub(super) fn reject_change_of_policy_column(
                 resolver,
             )?;
             if single_table_column_usage(&expr).is_some_and(|(_, columns)| columns.get(column)) {
-                bail_parse_error!(
-                    "cannot change column \"{column_name}\" of table \"{table_name}\" because policy \"{}\" uses it",
-                    policy.name
-                );
+                return Ok(Some(policy.name.clone()));
             }
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// The table of the main database that row-level security statements name.
