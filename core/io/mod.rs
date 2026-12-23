@@ -601,7 +601,15 @@ pub trait IO: Clock + Send + Sync {
         Ok(())
     }
 
+    /// Calls `step` until `c` is finished, and returns the error of `c` if it has one.
+    ///
+    /// An explicit yield is always finished, but it gets one `step`. The code that yielded can
+    /// wait for I/O that only `step` completes, such as the read of a page that is in the page
+    /// cache but not loaded. Without the `step`, that code yields again forever.
     fn wait_for_completion(&self, c: Completion) -> Result<()> {
+        if c.is_explicit_yield() {
+            return self.step();
+        }
         while !c.finished() {
             self.step()?
         }
