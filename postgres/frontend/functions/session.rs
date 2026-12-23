@@ -187,6 +187,10 @@ pub(crate) trait CatalogLookup: TypeLookup {
     /// every database. A relation that does not exist is the error of
     /// `relation_open`.
     fn relation_attributes(&self, relid: Oid) -> Result<Vec<Attribute>>;
+
+    /// `enumsortorder` of the label. Unlike [Self::enum_type_of_label], it also knows a label
+    /// that is newer than this session's catalog. None when no row has the oid.
+    fn enum_sort_order(&self, label: Oid) -> Option<f32>;
 }
 
 /// A column of a relation: the columns of its row of pg_attribute that the
@@ -454,6 +458,13 @@ impl CatalogLookup for FixedSession {
             .iter()
             .find(|enum_type| enum_type.label_by_oid(label).is_some())
             .cloned()
+    }
+
+    fn enum_sort_order(&self, label: Oid) -> Option<f32> {
+        self.enums
+            .iter()
+            .find_map(|enum_type| enum_type.label_by_oid(label))
+            .map(|label| label.sort_order)
     }
 
     fn domain_check_constraints(&self, _domain: Oid) -> Result<Vec<String>> {
